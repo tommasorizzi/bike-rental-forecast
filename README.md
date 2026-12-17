@@ -1,113 +1,96 @@
-# Forecast tomorrow’s bike rentals
+# Next-day bike rental forecasting
 
-A Capital Bikeshare operations planner has just received today’s final rental count. **How many rides should the team expect across the system tomorrow?** Build a Python program that answers that question, then replay three months of history to see how much trust the answer deserves.
+How many rides should Capital Bikeshare expect tomorrow? This Python command-line tool takes the final rental count for each day, fits a Ridge regression model and forecasts total rides across the system for the following day. It also lets you replay historical forecasts and inspect each day's error.
 
-On the final 92 days of 2012, a four-input model missed by **916 rentals per day on average**. The simpler rule “use yesterday’s count” missed by **952**. The modest gain and the days that went badly are both part of the portfolio story.
+On the final 92 days of 2012, the model's mean absolute error was **915.6 rides per day**, a **3.8% reduction** over the stronger of two simple baselines: repeating yesterday's count. The project includes the data, the evaluation code and two tests that check which observations were available at prediction time.
 
-![Recorded and predicted daily rentals from October 22 to November 4, 2012. On October 29 the forecast remained above 6,000 while recorded rentals fell to 22.](figures/october-forecast.png)
+[Original step-by-step README](README-original.md) · [Illustrated project guide (PDF)](bike-rental-forecast.pdf) · [Training mathematics (PDF)](bike-rental-training-math.pdf)
 
-### What you’ll build
+## Run a forecast
 
-One command evaluates historical forecasts and saves each prediction for inspection. Another reads the latest daily totals and prints the next day’s estimate. This is **supervised learning** because historical examples include the answer, and **regression** because that answer is a number. The planner could use it to flag unusually busy days for staffing review. Choosing which stations to restock would require station-level data.
-
-Follow the guide in order on your first pass. The code, daily counts and timing checks are included. [Download the illustrated PDF guide](bike-rental-forecast.pdf).
-
-## 1. Run your first forecast
-
-Download the repository or clone it, then open a terminal in the folder containing `forecast.py`. Use Python 3.10, the version used for the results here. A virtual environment gives the project its own installed packages. On macOS or Linux, run these lines in order.
+Use Python 3.10 to reproduce the example. Clone the repository and enter its directory.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+git clone https://github.com/tommasorizzi/bike-rental-forecast.git
+cd bike-rental-forecast
+```
+
+Create and activate a virtual environment using the commands for your platform.
+
+| Platform | Create | Activate |
+| --- | --- | --- |
+| macOS / Linux | `python3.10 -m venv .venv` | `source .venv/bin/activate` |
+| Windows PowerShell | `py -3.10 -m venv .venv` | `.\.venv\Scripts\Activate.ps1` |
+
+Install the dependencies and run the tool with the included history.
+
+```bash
+python -m pip install -r requirements.txt
 python forecast.py predict
 ```
 
-On Windows PowerShell, use `py -3.10 -m venv .venv` for the first line and `.\.venv\Scripts\Activate.ps1` for the second. Installation needs internet access. After setup, the included data lets you work offline.
+```text
+2013-01-01 forecast: 2,373 rentals
+```
 
-**Expected output** with the supplied history is `2013-01-01 forecast: 2,373 rentals`. The file ends on December 31, 2012. Here, “tomorrow” always means the day after the last observed date.
+The example history ends on December 31, 2012. The date in the output is always one calendar day after the last date in the input. Each call to `predict` refits on the supplied history and prints a nonnegative, whole-number estimate.
 
-### What each tool does
+### Use your own daily counts
 
-| Tool | Why it earns its place | Where you use it |
+Save a CSV with the header `date,rentals`. Provide one row per completed calendar day, with dates in `YYYY-MM-DD` format and nonnegative integer counts. The tool checks for gaps and duplicate dates. Eight consecutive days yield one complete training example, so use a longer history to learn variation across days and weeks.
+
+```bash
+python forecast.py predict --data my_daily_rentals.csv
+```
+
+For daily use, append the latest **observed** count after the day closes and rerun the command. Keep the forecast separately so you can compare it with the actual total the following evening. The bundled CSV shows the expected format. [Example input](data/daily_rentals.csv)
+
+## How the model learns
+
+Let $y_t$ be the number of rides on the day we want to predict. At the end of day $t-1$, we can construct four inputs from past counts and the calendar.
+
+| Feature | Value for day $t$ | What it captures |
 | --- | --- | --- |
-| Python | A small script can be run by you or a scheduled job. | Run the commands and follow the functions in `forecast.py`. |
-| pandas | Dates and past observations have to line up exactly. | Read a CSV, check for missing dates and build one row per forecast. |
-| scikit-learn | It provides a tested regression model, preprocessing and scoring. | Fit a scaler and a Ridge model together, then measure prediction error. |
-| CSV | You can inspect inputs and mistakes in a spreadsheet. | Open `data/daily_rentals.csv` and the generated `outputs/` files. |
-| unittest | Timing bugs can make a forecast look better than it is. | Run `python -m unittest -v` to check two timing assumptions. |
+| Yesterday | $y_{t-1}$ | The latest observed demand |
+| Same day last week | $y_{t-7}$ | A weekly pattern |
+| Seven-day average | $(y_{t-1}+\cdots+y_{t-7})/7$ | Recent demand smoothed over a week |
+| Weekend | 1 on Saturday or Sunday, 0 otherwise | A known calendar effect |
 
-**First checkpoint.** Open the data file. Read the last two rows. Which date should the program print? A correct date is a basic check you can perform before judging the number.
+For example, the first seven days in the dataset total 9,413 rides. The inputs for Saturday, January 8, 2011 are therefore **(1,510, 985, 1,344.7, 1)**. Its recorded 959 rides supply the target for that row. In the code, shifting the series by one day *before* taking the rolling average keeps that target out of its own inputs.
 
-## 2. Build one training example by hand
+For each feature, scikit-learn's `StandardScaler` subtracts its training mean and divides by its training standard deviation. Let $z_i$ be the resulting four values for training row $i$. Ridge learns an intercept $b$ and four weights $w$ by minimizing
 
-Each line in the input CSV gives a date and the total rides recorded across the system that day. There are 731 consecutive days from January 2011 through December 2012. A **target** is the number we want to predict. A **feature** is a piece of information we can use at the moment we make the forecast.
+$$
+\sum_{i=1}^{n} \left(y_i - (b + w^\top z_i)\right)^2
++ \alpha \sum_{j=1}^{4} w_j^2, \qquad \alpha = 1.
+$$
 
-Imagine it is the end of Friday, January 7, 2011. The seven recorded totals, oldest first, are **985, 801, 1,349, 1,562, 1,600, 1,606 and 1,510**. Cover the next line of the CSV. You now know everything the model gets to see for Saturday.
+The first term measures the total squared prediction error. The second penalizes large weights, which is useful when yesterday's count and the weekly average carry overlapping information. To predict, the model multiplies each standardized feature by its weight, adds the four contributions and then adds the intercept. The math guide works through an actual forecast using the fitted weights. [Worked calculation (PDF)](bike-rental-training-math.pdf)
 
-| Input for Saturday, January 8 | Value | How you know it on Friday night |
-| --- | ---: | --- |
-| Yesterday’s rentals | 1,510 | Friday has finished. |
-| Same day last week | 985 | The previous Saturday is seven days back. |
-| Average over the previous seven days | 1,344.7 | Add the seven counts and divide by seven. |
-| Weekend indicator | 1 | The calendar identifies Saturday. A weekday gets 0. |
-
-Now uncover January 8. Its **959 rentals** are the target. Repeating this exercise down the file creates a training table. The first seven dates supply history, leaving 724 dates with complete features and a known target.
-
-### Follow the timing in the code
-
-In `features()`, `history.shift(1)` aligns Friday’s count with Saturday’s row. `history.shift(7)` aligns the previous Saturday. Taking `.rolling(7).mean()` **after the one-day shift** keeps Saturday out of its own average.
-
-This ordering prevents **data leakage**, which occurs when an input reveals information unavailable at prediction time. The original source includes same-day casual and registered rides. Adding them gives the target exactly. It also includes observed weather, which would only be known after the day unfolded. The project keeps the date and total count from the source.
-
-**Check your understanding.** Work out the four inputs for Sunday, January 9. Then compare with the CSV. Yesterday should now be 959 and the same day last week should be 801. The seven-day window has dropped January 1 and gained January 8.
-
-## 3. Fit the model and measure its error
-
-Start with two **baselines**, simple rules that set a score to beat. One copies yesterday’s count. The other copies the same weekday last week. On January 8 the first rule predicts 1,510. Its absolute error is |1,510 − 959| = **551 rides**. Average that distance across all forecast days to get **mean absolute error (MAE)**. Lower is better, and a planner can interpret the units directly.
-
-The model learns a weight for each of the four inputs. It multiplies each standardized input by its weight, adds the results and includes a starting value called an intercept. During **training**, Ridge regression chooses weights that reduce squared prediction errors while penalizing very large weights. This is helpful when several inputs describe the same recent demand. `StandardScaler` puts counts and the weekend flag on comparable scales. `train_model()` fits the scaler and model together on training rows.
-
-| Stage | Dates scored | What the program can learn from |
-| --- | --- | --- |
-| Initial fit | None | Complete examples from Jan 8, 2011 through Jun 30, 2012 |
-| Validation | Jul 1–Sep 30, 2012 | The initial fit, held fixed throughout these 92 days |
-| Final test | Oct 1–Dec 31, 2012 | A fresh fit using all complete examples through Sep 30 |
+## Reproduce the evaluation
 
 ```bash
 python forecast.py evaluate
 python forecast.py evaluate --period test
+python -m unittest -v
 ```
 
-**Validation** is the period to use for experiments. Reserve the **test** period for checking your chosen design. A random split would let later days influence a model used to predict earlier ones. Within each evaluation window, the weights stay fixed. Each evening, the latest observed count becomes available for the next forecast. This simulates 92 successive one-day forecasts.
+The first command fits on 540 complete examples through June 30, 2012 and scores July through September. The second refits on 632 examples through September 30 and scores October through December. Within each 92-day window, the fitted weights and scales stay fixed. Each evening's observed count becomes available for the next morning's forecast date.
 
-| Forecast rule | Validation MAE | Final test MAE |
+| Forecast method | Validation MAE · Jul–Sep | Test MAE · Oct–Dec |
 | --- | ---: | ---: |
-| Copy yesterday | 728.4 | 951.7 |
-| Copy the same day last week | 802.0 | 1,457.6 |
+| Repeat yesterday | 728.4 | 951.7 |
+| Repeat the same weekday last week | 802.0 | 1,457.6 |
 | Ridge regression | **683.2** | **915.6** |
 
-Ridge cut test MAE by about **36 rides per day (3.8%)** relative to the stronger baseline. These figures describe forecast accuracy in this historical window. Measuring staffing savings would also require staffing decisions and their costs.
+Mean absolute error (MAE) is the average distance between the estimate and the observed count, measured here in rides per day. Lower is better. The commands write one row per forecast date to `outputs/validation.csv` and `outputs/test.csv`. The two unit tests check the first training row by hand and verify that changing future observations cannot alter earlier forecasts.
 
-## 4. Investigate a miss and use the forecast
+### Inspect the largest miss
 
-Open `outputs/test.csv` in a spreadsheet and sort `ridge_abs_error` from largest to smallest. On **October 29, 2012**, the model predicted **6,134** rides and the system recorded **22**. Yesterday had 4,459 rides and the previous Monday had 7,058. All three methods overestimated demand. The count alone cannot tell you whether weather, service availability or a recording issue explains the drop.
+Sort `outputs/test.csv` by `ridge_abs_error` in descending order. On October 29 the forecast was **6,134 rides** and the recorded total was **22**. Yesterday's count was 4,459, so even the stronger baseline missed the abrupt drop. The historical counts show when demand diverged. Establishing why would require other evidence, such as a service log.
 
-**Act on the evidence.** Look up the service log for that date if one is available. If operations had advance notice of a closure, an input recording the planned closure could help. For a fair experiment, you would need a timestamp showing when each notice was available. Adding an explanation discovered after the event would recreate the timing problem from step 2.
+![Recorded and forecast daily rentals from October 22 to November 4, 2012. Recorded demand drops to 22 on October 29 while the forecast exceeds 6,000.](figures/october-forecast.png)
 
-### Rehearse a daily handoff
+## Data
 
-1. After the day closes, append its date and final total to a copy of the input CSV. Keep one row per calendar day. The reader checks for gaps, duplicates and invalid counts.
-2. Run `python forecast.py predict --data my_daily_rentals.csv` with that copy. The script refits on the entire supplied history and uses the same feature function as evaluation. Refitting on every invocation keeps this small demo self-contained. A team refreshing weights less often could save a fitted model and record its training cutoff.
-3. Record the forecast date, estimate and last observed date. The next evening, pair the estimate with the actual count. Track the recent MAE beside the yesterday baseline so you can spot a loss of accuracy.
-
-### Make the portfolio evidence your own
-
-**Experiment.** Suppose demand follows a two-week rhythm. Add a `two_week_mean` column in `features()` using `yesterday.rolling(14).mean()`. Run validation again. The longer window removes seven early training examples. For a like-for-like comparison, fit the original and expanded versions on the same training dates. Update the first-complete-row test to match the new window and keep the future-data check passing.
-
-**Report.** In your GitHub write-up, record your hypothesis, the dates, both validation scores and your decision to keep or drop the feature. Retain a daily example where it helped or hurt. This guide already discloses the historical test result. Fresh later observations would give your revised design an independent final check.
-
-### Data and further reading
-
-Hadi Fanaee-T (2013), *Bike Sharing*, UCI Machine Learning Repository. The included CSV retains all rows from `day.csv` and selects and renames `dteday` and `cnt` to `date` and `rentals`. The data is distributed under CC BY 4.0. [Dataset and original files](https://doi.org/10.24432/C5W894) · [Data license](https://creativecommons.org/licenses/by/4.0/).
-
-For a second worked example of building forecasts from past observations, see the [scikit-learn lagged-features tutorial](https://scikit-learn.org/stable/auto_examples/applications/plot_time_series_lagged_features.html).
+Hadi Fanaee-T (2013), *Bike Sharing*, UCI Machine Learning Repository. The included CSV preserves all 731 daily rows from 2011–2012 and selects two columns from `day.csv`, renaming `dteday` to `date` and `cnt` to `rentals`. The dataset is licensed under Creative Commons Attribution 4.0. [Original dataset](https://doi.org/10.24432/C5W894) · [Data license](https://creativecommons.org/licenses/by/4.0/)
